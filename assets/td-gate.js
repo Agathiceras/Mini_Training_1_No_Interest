@@ -1,3 +1,4 @@
+/* TD-GATE v4 · 2026-11-27 · same file for every training (Mini 1-7 and Graphic Design) */
 /* =====================================================================
 CONTENT GATE — Kodland TD trainings
 The check of a module opens only after the tutor has opened its content AND spent a minimum
@@ -44,6 +45,18 @@ With the key there is no gate and the engine's developer mode works as before.
 is switched off. Nothing is ever sent to the LMS in developer mode (engine rule).
 - Multi-courses engine (Coding / Creative PL): each course is a module (its "next" button is
 the check), and "Finish the training" also needs every other course and the intro cards.
+
+5) Embedded video players and the Graphic Design training (same rules, plus:)
+- Engine: openModule(module) / #cbody / .ctabtn / answerQ / showResults (Module 0 is not gated).
+- Video cards (YouTube link cards) count with one click on the card. A card with an embedded
+player (Google Drive) counts through its iframe only, so the tutor never has to click twice.
+- Embedded players (Google Drive, YouTube...) live in a cross-origin frame, so clicks inside them are invisible to the page.
+A cross-origin iframe counts as opened when the focus moves into it (also when the window loses focus to it) OR
+when it has stayed mostly in view for 3 seconds (Safari / mobile / Drive do not move the focus). A video inside a tab
+has to be on screen, so its tab has to be opened. Frames of the same site (simulations) need a real interaction
+(a click or a key inside), which is read directly from the frame.
+While a player is mostly in view the active time keeps counting (up to 10 minutes without input).
+- The active time only runs while the module's content screen is on screen (not on the quiz / home).
 ===================================================================== */
 (function(){
 'use strict';
@@ -157,6 +170,21 @@ var st = document.createElement('style'); st.textContent = css; (document.head |
 /* ---------- active time ---------- */
 var lastInput = Date.now();
 ['mousemove','keydown','scroll','wheel','click','touchstart'].forEach(function(ev){ addEventListener(ev, function(){ lastInput = Date.now(); }, { passive:true, capture:true }); });
+function isExternalFrame(f){ try { return new URL(f.getAttribute('src') || '', location.href).origin !== location.origin; } catch(e){ return true; } } // video players (Drive, YouTube...): not readable from this page
+// same-site frames (simulations): their clicks and keys can be read from here, so a real interaction is detected exactly
+function hookFrame(f){
+if (f.__tdgHook || isExternalFrame(f)) return; f.__tdgHook = true;
+var hook = function(){ try {
+var d = f.contentDocument; if (!d || d.__tdgHooked) return; d.__tdgHooked = true;
+['pointerdown', 'mousedown', 'click', 'keydown', 'touchstart'].forEach(function(ev){ d.addEventListener(ev, function(){
+lastInput = Date.now();
+if (G){ G.items.forEach(function(it){ if (it.el === f && !G.done[it.key]){ G.done[it.key] = 1; save(); } }); setTimeout(tick, 50); }
+}, true); });
+['mousemove', 'scroll', 'wheel'].forEach(function(ev){ d.addEventListener(ev, function(){ lastInput = Date.now(); }, { passive:true, capture:true }); });
+} catch(e){} };
+f.addEventListener('load', hook); hook();
+}
+function shownShare(el){ var r = el.getBoundingClientRect(), vh = window.innerHeight || document.documentElement.clientHeight; return r.height > 0 ? (Math.min(r.bottom, vh) - Math.max(r.top, 0)) / r.height : 0; }
 function isActive(now){
 if (document.visibilityState !== 'visible') return false;
 if (now - lastInput < IDLE_MS) return true;
@@ -164,7 +192,9 @@ if (now - lastInput < IDLE_MS) return true;
 if (G && Array.prototype.some.call(G.root.querySelectorAll('video'), function(v){ return !(v.muted && v.autoplay) && !v.paused && !v.ended; })) return true;
 // inside an embedded video / simulation (YouTube, Drive, etc.): input there is not visible to this page
 var a = document.activeElement;
-return !!(a && a.tagName === 'IFRAME' && G && G.root.contains(a) && now - lastInput < VIDEO_IDLE_MS);
+if (a && a.tagName === 'IFRAME' && G && G.root.contains(a) && now - lastInput < VIDEO_IDLE_MS) return true;
+// video players (Drive, YouTube...): the focus is not reliable, so a player that is mostly in view counts as well
+return !!(G && G.dwell && now - lastInput < VIDEO_IDLE_MS && Array.prototype.some.call(G.root.querySelectorAll('iframe'), function(f){ return isExternalFrame(f) && shownShare(f) >= 0.6; }));
 }
 function words(root){
 var t = root.textContent || '';
@@ -213,6 +243,7 @@ function itemsOf(root){
 var out = [];
 CLICK.forEach(function(sel, si){
 root.querySelectorAll(sel).forEach(function(el, i){
+if (sel === '.video-card' && el.querySelector('iframe, .vslot-ph')) return; // the iframe is the item (placeholder: nothing to open)
 out.push({ key:'c' + si + '-' + i, el:el, show:sel === 'summary' ? el.parentNode : el,
 auto:function(){
 if (el.getAttribute('aria-pressed') === 'true') return true;
@@ -260,7 +291,7 @@ detach();
 if (!o.root) return;
 var skey = gkey(o.id), done = {};
 try { (JSON.parse(store(skey) || '[]') || []).forEach(function(k){ done[k] = 1; }); } catch(e){}
-G = { id:o.id, root:o.root, cta:o.cta, onDone:o.onDone, more:o.more || null, quiz:!!o.quiz, skey:skey, done:done, items:[], finished:false,
+G = { id:o.id, root:o.root, cta:o.cta, onDone:o.onDone, more:o.more || null, quiz:!!o.quiz, dwell:o.dwell !== false, screen:o.screen || '', skey:skey, done:done, items:[], finished:false,
 tkey:skey + '-time', active:+(store(skey + '-time') || 0) || 0, need:0, last:Date.now(), lastSave:0 };
 // end of the module: a marker right before the call to action
 var mark = document.createElement('div'); mark.style.cssText = 'height:1px'; G.mark = mark;
@@ -291,18 +322,31 @@ if (!G) return;
 if (!document.body.contains(G.root) || !document.body.contains(G.mark)){ detach(); return; }
 // active time on this module (counted until it unlocks)
 var now = Date.now(), d = Math.min(now - G.last, 2000) / 1000; G.last = now;
-if (!G.finished && isActive(now)){ G.active += d; if (now - G.lastSave > 5000){ G.lastSave = now; saveTime(); } }
+var onScreen = !G.screen || (document.getElementById(G.screen) && document.getElementById(G.screen).classList.contains('active'));
+if (!G.finished && onScreen && isActive(now)){ G.active += d; if (now - G.lastSave > 5000){ G.lastSave = now; saveTime(); } }
 // content added after opening, video lengths loaded later: the requirement can only grow
 if (!G.finished && typeof window.TD_GATE_MIN_SEC !== 'number') G.need = Math.max(G.need, needSec(G.id, G.root));
+G.root.querySelectorAll('iframe').forEach(hookFrame);
 // started a video / simulation: the focus is inside its frame
 var a = document.activeElement;
 if (a && a.tagName === 'IFRAME') G.items.forEach(function(it){ if (it.el === a && !G.done[it.key]){ G.done[it.key] = 1; save(); } });
+// an embedded video player (Drive, YouTube...) also counts once it has stayed mostly in view for 3 seconds
+if (G.dwell){
+G.seen = G.seen || {};
+G.items.forEach(function(it){
+if (it.el.tagName !== 'IFRAME' || G.done[it.key] || !isExternalFrame(it.el)) return;
+if (!onScreen || document.visibilityState !== 'visible' || shownShare(it.el) < 0.6){ delete G.seen[it.key]; return; }
+if (!G.seen[it.key]) G.seen[it.key] = now;
+else if (now - G.seen[it.key] >= 3000){ G.done[it.key] = 1; save(); }
+});
+}
 var p = pending(), n = p.length + (G.done.end ? 0 : 1);
 var timeOk = G.active >= G.need;
 var btns = G.root.querySelectorAll(G.cta);
 if (n === 0 && timeOk){
 btns.forEach(function(b){ if (b.hasAttribute('data-tdg-locked')){ b.removeAttribute('data-tdg-locked'); if (b.dataset.tdgWasEnabled){ b.disabled = false; delete b.dataset.tdgWasEnabled; } } });
-if (G.quiz){ G.lock.className = 'tdg-lock tdg-ok'; G.lock.style.display = ''; G.lock.innerHTML = '<span>' + tx('ready', triesLeft(G.id)) + '</span>'; }
+if (G.quiz){ var running = btns.length > 0 && Array.prototype.every.call(btns, function(b){ return b.style.display === 'none'; }); // the check is running: the engine hides its start button
+G.lock.className = 'tdg-lock tdg-ok'; G.lock.style.display = running ? 'none' : ''; G.lock.innerHTML = '<span>' + tx('ready', triesLeft(G.id)) + '</span>'; }
 else G.lock.style.display = 'none';
 if (!G.finished){ G.finished = true; saveTime(); if (G.onDone) try { G.onDone(); } catch(e){} }
 return;
@@ -339,6 +383,12 @@ if (go) go.click();
 else if (G.lock){ G.lock.scrollIntoView({ behavior:'smooth', block:'center' }); G.lock.classList.remove('tdg-flash'); void G.lock.offsetWidth; G.lock.classList.add('tdg-flash'); }
 }
 }, true);
+// a click inside a cross-origin iframe moves the focus into it: the window loses focus to the frame
+addEventListener('blur', function(){ setTimeout(function(){
+var a = document.activeElement; if (!G || !a || a.tagName !== 'IFRAME') return;
+G.items.forEach(function(it){ if (it.el === a && !G.done[it.key]){ G.done[it.key] = 1; save(); } });
+tick();
+}, 0); });
 // leaving or hiding the page: keep the time counted so far
 addEventListener('visibilitychange', function(){ if (document.visibilityState === 'hidden') saveTime(); });
 addEventListener('pagehide', function(){ saveTime(); });
@@ -367,6 +417,10 @@ if (typeof od === 'function' && !od.__tdgDev){ var wo = function(){}; wo.__tdgDe
 // a developer mode switched on earlier: give back the real progress
 try { if (typeof window.isDevMode === 'function' && window.isDevMode() && typeof window.restoreRealProgress === 'function'){ window.restoreRealProgress(); if (typeof window.showDevBadge === 'function') window.showDevBadge(false); if (typeof window.renderHome === 'function') window.renderHome(); } } catch(e){}
 try { if (typeof P !== 'undefined' && P && P.dev && typeof sd === 'function') sd(false); } catch(e){}
+// Graphic Design engine: developer mode is P.dev (it also gets the real progress back here)
+try { if (typeof P !== 'undefined' && P && P.dev && typeof window.openModule0 === 'function' && typeof window.restoreRealProgress === 'function' && typeof window.saveProgress === 'function'){
+window.restoreRealProgress(); window.saveProgress(); var db = document.getElementById('dev-badge'); if (db) db.style.display = 'none';
+if (typeof window.renderHome === 'function') window.renderHome(); } } catch(e){}
 }
 function hasQuiz(id){
 try { if (typeof QUIZ !== 'undefined' && QUIZ && QUIZ[id] && QUIZ[id].length) return true; } catch(e){}
@@ -429,6 +483,33 @@ if (isPassed(id)){ setTries(id, 0); return; }
 var r = failAttempt(id), body = document.getElementById('rbody'); if (!body) return;
 var sub = body.querySelector('.rsub'); if (sub && sub.parentNode) sub.parentNode.insertBefore(noteEl(r.text), sub.nextSibling); else body.appendChild(noteEl(r.text));
 if (r.reset) body.querySelectorAll('button[onclick*="startQuiz"],button[onclick*="startSort"]').forEach(function(x){ x.parentNode.removeChild(x); }); // only "Review module" is left
+});
+}
+function gdQuizAdapter(){
+// Graphic Design engine: answerQ(idx) on quizData[qi], showResults(pct, passed) for currentModule
+var mod = function(){ try { return currentModule; } catch(e){ return null; } };
+var oa = window.answerQ;
+if (typeof oa === 'function' && !oa.__tdg){
+var wa = function(idx){
+var again = !!document.querySelector('.qopt.answered'); // the engine ignores a second click on the same question
+var r = oa.apply(this, arguments);
+if (again) return r;
+try {
+var id = mod(); if (id == null || isPassed(id)) return r;
+var q = quizData[qi]; if (!q || idx === q.c) return r;
+var o = document.querySelectorAll('#qopts .qopt')[q.c]; if (o) o.classList.remove('correct');
+var fb = document.getElementById('qfb'); if (fb) fb.innerHTML = tx('wrong');
+} catch(e){}
+return r;
+};
+wa.__tdg = true; window.answerQ = wa;
+}
+wrap('showResults', function(){
+var id = mod(); if (id == null) return;
+if (isPassed(id)){ setTries(id, 0); return; }
+var r = failAttempt(id), body = document.getElementById('rbody'); if (!body) return;
+var sub = body.querySelector('.rsub'); if (sub && sub.parentNode) sub.parentNode.insertBefore(noteEl(r.text), sub.nextSibling); else body.appendChild(noteEl(r.text));
+if (r.reset) body.querySelectorAll('button[onclick*="startQuiz"]').forEach(function(x){ x.parentNode.removeChild(x); }); // only \"Review module\" is left
 });
 }
 function quizAdapter(){
@@ -503,7 +584,7 @@ if (hold) window.__tdgOpening = m.id;
 var r; try { r = origOpen.apply(this, arguments); } finally { window.__tdgOpening = null; }
 try {
 var shown = document.getElementById('screen-content'), on = shown && shown.classList.contains('active');
-if (hold && on && currentModule === m.id) attach({ id:m.id, root:document.getElementById('contentBody'), cta:'#moduleCta', quiz:!!m.ix,
+if (hold && on && currentModule === m.id) attach({ id:m.id, root:document.getElementById('contentBody'), cta:'#moduleCta', quiz:!!m.ix, screen:'screen-content',
 onDone:function(){ if (!m.ix && !isPassed(m.id)) setResult(m.id, 100, true); } });
 else detach();
 } catch(e){}
@@ -517,6 +598,16 @@ if (document.getElementById('cbody') && typeof window.completeReading === 'funct
 attendanceQuizAdapter();
 wrap('openModule', function(m){
 if (m && typeof m === 'object' && !isPassed(m.id)) attach({ id:m.id, root:document.getElementById('cbody'), cta:'.ctabtn', quiz:!!(m.sortGame || hasQuiz(m.id)) });
+else detach();
+});
+return;
+}
+// Graphic Design training engine: openModule(module), content in #cbody, quiz button .ctabtn (Module 0 is openModule0: not gated)
+if (document.getElementById('cbody') && typeof window.startQuiz === 'function' && typeof window.openModule0 === 'function'){
+CLICK.push('.video-card', '.card:not(.video-card) .yt-lite'); // YouTube cards (thumbnail or \"watch\" link) and inline YouTube thumbnails
+gdQuizAdapter();
+wrap('openModule', function(m){
+if (m && typeof m === 'object' && !isPassed(m.id)) attach({ id:m.id, root:document.getElementById('cbody'), cta:'.ctabtn', quiz:!!(m.quiz && m.quiz.length), dwell:true, screen:'screen-content' });
 else detach();
 });
 return;
